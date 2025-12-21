@@ -3,15 +3,16 @@
 import { useState, useEffect, useRef } from 'react'
 import { useParams, useRouter } from 'next/navigation'
 import { GoogleGenAI, Modality, MediaResolution, Session, LiveServerMessage, TurnCoverage } from '@google/genai'
-import { getScenarioById } from '@/lib/scenarios'
+import { getScenarioById, ScenarioConfig } from '@/lib/scenarios'
 
 export default function BattlePage() {
   const params = useParams()
   const router = useRouter()
   const scenarioId = params.scenarioId as string
-  const scenario = getScenarioById(scenarioId)
 
-  const [status, setStatus] = useState<'connecting' | 'live' | 'ended' | 'error'>('connecting')
+  const [scenario, setScenario] = useState<ScenarioConfig | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [status, setStatus] = useState<'loading' | 'connecting' | 'live' | 'ended' | 'error'>('loading')
   const [error, setError] = useState<string | null>(null)
   const [aiSpeaking, setAiSpeaking] = useState(false)
 
@@ -22,13 +23,37 @@ export default function BattlePage() {
   const mountedRef = useRef(true)
   const nextPlayTimeRef = useRef(0)
   const transcriptRef = useRef<string>('')
+  const scenarioLoadedRef = useRef(false)
+  const sessionStartedRef = useRef(false)
 
-  // Start everything on mount
+  // Load scenario from database
   useEffect(() => {
-    mountedRef.current = true
-    if (scenario) {
-      startSession()
+    const loadScenario = async () => {
+      if (scenarioLoadedRef.current) return
+      scenarioLoadedRef.current = true
+
+      const scenarioData = await getScenarioById(scenarioId)
+      if (scenarioData) {
+        setScenario(scenarioData)
+        setLoading(false)
+        setStatus('connecting')
+      } else {
+        setLoading(false)
+        setError('Scenario not found')
+        setStatus('error')
+      }
     }
+
+    loadScenario()
+  }, [scenarioId])
+
+  // Start session after scenario is loaded
+  useEffect(() => {
+    if (!scenario || sessionStartedRef.current) return
+    sessionStartedRef.current = true
+
+    mountedRef.current = true
+    startSession()
 
     return () => {
       mountedRef.current = false
@@ -278,10 +303,29 @@ export default function BattlePage() {
     router.push('/lobby')
   }
 
+  if (loading) {
+    return (
+      <main className="min-h-screen bg-[#1a1a1a] flex items-center justify-center text-white">
+        <div className="text-center">
+          <div className="animate-spin text-4xl mb-4">🥊</div>
+          <p className="text-gray-400">Loading scenario...</p>
+        </div>
+      </main>
+    )
+  }
+
   if (!scenario) {
     return (
       <main className="min-h-screen bg-[#1a1a1a] flex items-center justify-center text-white">
-        Scenario not found
+        <div className="text-center">
+          <p className="text-xl mb-4">Scenario not found</p>
+          <button
+            onClick={() => router.push('/lobby')}
+            className="px-6 py-2 bg-dojo-orange rounded-lg"
+          >
+            Back to Lobby
+          </button>
+        </div>
       </main>
     )
   }

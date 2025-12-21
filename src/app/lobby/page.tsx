@@ -2,8 +2,26 @@
 
 import { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
+import { createClient } from '@supabase/supabase-js'
 import { getScenarios, getRandomScenario, ScenarioConfig } from '@/lib/scenarios'
-import { supabase, UserProfileRow } from '@/lib/supabase'
+
+// Create non-typed Supabase client for this page
+const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || ''
+const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
+                        process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_DEFAULT_KEY || ''
+const supabase = supabaseUrl && supabaseAnonKey ? createClient(supabaseUrl, supabaseAnonKey) : null
+
+interface UserProfile {
+  id: string
+  display_name: string | null
+  rank: 'E' | 'D' | 'C' | 'B' | 'A' | 'S'
+  streak_count: number
+  total_wins: number
+  total_losses: number
+  last_practice_date: string | null
+  created_at: string | null
+  updated_at: string | null
+}
 
 interface SessionHistory {
   scenarioId: string
@@ -15,8 +33,9 @@ export default function LobbyPage() {
   const router = useRouter()
   const [scenarios, setScenarios] = useState<ScenarioConfig[]>([])
   const [loading, setLoading] = useState(true)
-  const [userProfile, setUserProfile] = useState<UserProfileRow | null>(null)
+  const [userProfile, setUserProfile] = useState<UserProfile | null>(null)
   const [history, setHistory] = useState<SessionHistory[]>([])
+  const [showAllScenarios, setShowAllScenarios] = useState(false)
 
   useEffect(() => {
     loadData()
@@ -181,7 +200,7 @@ export default function LobbyPage() {
           </div>
         ) : (
           <div className="space-y-3 mb-6">
-            {scenarios.slice(0, 3).map((scenario) => {
+            {(showAllScenarios ? scenarios : scenarios.slice(0, 3)).map((scenario) => {
               const sessionHistory = getScenarioHistory(scenario.id)
 
               return (
@@ -246,8 +265,11 @@ export default function LobbyPage() {
 
         {/* More Scenarios Link */}
         {scenarios.length > 3 && (
-          <button className="w-full text-center text-gray-400 text-sm py-2 hover:text-white transition">
-            View all {scenarios.length} scenarios →
+          <button
+            onClick={() => setShowAllScenarios(!showAllScenarios)}
+            className="w-full text-center text-gray-400 text-sm py-2 hover:text-white transition"
+          >
+            {showAllScenarios ? 'Show less ↑' : `View all ${scenarios.length} scenarios →`}
           </button>
         )}
       </div>

@@ -2,7 +2,14 @@
 
 import { useEffect, useState } from 'react'
 import { useParams, useRouter } from 'next/navigation'
-import { getScenarioById } from '@/lib/scenarios'
+import { createClient } from '@supabase/supabase-js'
+import { getScenarioById, ScenarioConfig } from '@/lib/scenarios'
+
+// Create non-typed Supabase client for this page
+const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || ''
+const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
+                        process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_DEFAULT_KEY || ''
+const supabase = supabaseUrl && supabaseAnonKey ? createClient(supabaseUrl, supabaseAnonKey) : null
 
 interface DebreifData {
   scenarioId: string
@@ -13,18 +20,20 @@ interface DebreifData {
 }
 
 interface Score {
-  first_20s: number
-  discovery: number
+  discovery_quality: number
   credibility: number
-  interruptions: number
-  micro_commit: number
+  call_control: number
+  objection_handling: number
+  next_step_clarity: number
   total: number
 }
 
 interface Feedback {
-  brutal_truths: string[]
-  muscle_memory: { instead_of: string; say: string }[]
-  perfect_opener: string
+  things_done_well: string[]
+  corrections: { instead_of: string; say: string }[]
+  suggested_questions: string[]
+  redo_script: string
+  suggested_next_step: string
 }
 
 export default function DebriefPage() {
@@ -33,85 +42,121 @@ export default function DebriefPage() {
   const sessionId = params.sessionId as string
 
   const [data, setData] = useState<DebreifData | null>(null)
+  const [scenario, setScenario] = useState<ScenarioConfig | null>(null)
   const [score, setScore] = useState<Score | null>(null)
   const [feedback, setFeedback] = useState<Feedback | null>(null)
   const [loading, setLoading] = useState(true)
 
   useEffect(() => {
-    // Load session data from localStorage
+    loadDebriefData()
+  }, [sessionId])
+
+  const loadDebriefData = async () => {
+    setLoading(true)
+
+    // Try to load from Supabase first
+    if (supabase) {
+      const { data: sessionData } = await supabase
+        .from('sessions')
+        .select('*, scores(*)')
+        .eq('id', sessionId)
+        .single()
+
+      if (sessionData) {
+        setData({
+          scenarioId: sessionData.scenario_id || '',
+          outcome: sessionData.outcome || 'ABANDONED',
+          messages: [],
+        })
+
+        // Load scenario
+        if (sessionData.scenario_id) {
+          const scenarioData = await getScenarioById(sessionData.scenario_id)
+          setScenario(scenarioData)
+        }
+
+        // Load scores if available
+        const scores = sessionData.scores as any[] | null
+        if (scores && scores.length > 0) {
+          const scoreData = scores[0]
+          setScore({
+            discovery_quality: scoreData.discovery_quality || 0,
+            credibility: scoreData.credibility || 0,
+            call_control: scoreData.call_control || 0,
+            objection_handling: scoreData.objection_handling || 0,
+            next_step_clarity: scoreData.next_step_clarity || 0,
+            total: scoreData.total || 0,
+          })
+
+          setFeedback({
+            things_done_well: (scoreData.things_done_well as string[]) || [],
+            corrections: (scoreData.corrections as { instead_of: string; say: string }[]) || [],
+            suggested_questions: (scoreData.suggested_questions as string[]) || [],
+            redo_script: scoreData.redo_script || '',
+            suggested_next_step: scoreData.suggested_next_step || '',
+          })
+        }
+
+        setLoading(false)
+        return
+      }
+    }
+
+    // Fallback to localStorage
     const savedData = localStorage.getItem(`debrief_${sessionId}`)
     if (savedData) {
       const parsed = JSON.parse(savedData)
       setData(parsed)
 
-      // Generate scores (in production, this comes from Gemini DEBRIEF mode)
-      generateScores(parsed)
+      // Load scenario
+      if (parsed.scenarioId) {
+        const scenarioData = await getScenarioById(parsed.scenarioId)
+        setScenario(scenarioData)
+      }
+
+      // Check for saved scores
+      const savedScores = localStorage.getItem(`scores_${sessionId}`)
+      if (savedScores) {
+        const parsedScores = JSON.parse(savedScores)
+        setScore(parsedScores.score)
+        setFeedback(parsedScores.feedback)
+      }
+
+      // Update user stats
+      updateUserStats(parsed.outcome, parsed.scenarioId)
     }
+
     setLoading(false)
-  }, [sessionId])
-
-  const generateScores = (sessionData: DebreifData) => {
-    // Simulated scoring - in production, Gemini would grade this
-    const isWin = sessionData.outcome === 'WIN'
-    const messageCount = sessionData.messages?.length || 0
-
-    const scores: Score = {
-      first_20s: isWin ? Math.floor(Math.random() * 3) + 7 : Math.floor(Math.random() * 4) + 2,
-      discovery: isWin ? Math.floor(Math.random() * 3) + 6 : Math.floor(Math.random() * 4) + 1,
-      credibility: isWin ? Math.floor(Math.random() * 3) + 6 : Math.floor(Math.random() * 4) + 2,
-      interruptions: isWin ? Math.floor(Math.random() * 3) + 5 : Math.floor(Math.random() * 4) + 2,
-      micro_commit: isWin ? Math.floor(Math.random() * 3) + 7 : Math.floor(Math.random() * 3),
-      total: 0
-    }
-
-    scores.total = Number(((scores.first_20s + scores.discovery + scores.credibility + scores.interruptions + scores.micro_commit) / 5).toFixed(1))
-
-    setScore(scores)
-
-    // Generate feedback
-    const feedbackData: Feedback = {
-      brutal_truths: isWin ? [
-        "You held attention but could've asked sharper discovery questions.",
-        "Good recovery after the first objection.",
-        "Your micro-commitment ask was specific - that's rare."
-      ] : [
-        "You pitched the product immediately - that's a death sentence.",
-        "You didn't ask about their current TAT or pain points.",
-        "When they said 'not interested', you didn't pivot to a question."
-      ],
-      muscle_memory: isWin ? [
-        { instead_of: "I'd like to share...", say: "Quick question - do you send out or run in-house?" },
-        { instead_of: "Our solution offers...", say: "What's your biggest headache with screening today?" }
-      ] : [
-        { instead_of: "Can I tell you about our product?", say: "What's your biggest pain point right now?" },
-        { instead_of: "We have a great solution...", say: "Are you currently sending out for screening?" },
-        { instead_of: "Let me explain our features...", say: "How many ANC patients do you see weekly?" }
-      ],
-      perfect_opener: "Hi Dr. [Name], quick question - are you currently running first-trimester screening in-house or sending out? I ask because we're seeing labs cut TAT from 5 days to same-day, and I wanted to see if that's relevant for you. 30 seconds to explain?"
-    }
-
-    setFeedback(feedbackData)
-
-    // Update user stats
-    updateUserStats(sessionData.outcome, scores.total, sessionData.scenarioId)
   }
 
-  const updateUserStats = (outcome: string, totalScore: number, scenarioId: string) => {
-    // Update localStorage stats
-    const stats = JSON.parse(localStorage.getItem('dojo_stats') || '{"streak":0,"rank":"E","totalWins":0,"totalLosses":0}')
+  const updateUserStats = async (outcome: string, scenarioId: string) => {
+    // Try Supabase first
+    if (supabase) {
+      const { data: { user } } = await supabase.auth.getUser()
+      if (user) {
+        // Call the record_outcome function
+        await supabase.rpc('record_outcome', {
+          p_session_id: sessionId,
+          p_outcome: outcome
+        })
+        return
+      }
+    }
+
+    // Fallback to localStorage
+    const stats = JSON.parse(localStorage.getItem('dojo_stats') || '{"streak_count":0,"rank":"E","total_wins":0,"total_losses":0}')
     const history = JSON.parse(localStorage.getItem('dojo_history') || '[]')
 
     if (outcome === 'WIN') {
-      stats.totalWins++
-      stats.streak++
+      stats.total_wins++
+      stats.streak_count++
     } else {
-      stats.totalLosses++
-      // Don't break streak on first loss, but reset after 2 consecutive
+      stats.total_losses++
     }
 
     // Rank up logic
-    const totalGames = stats.totalWins + stats.totalLosses
-    const winRate = stats.totalWins / totalGames
+    const totalGames = stats.total_wins + stats.total_losses
+    const winRate = stats.total_wins / totalGames
     if (totalGames >= 10 && winRate >= 0.7) stats.rank = 'A'
     else if (totalGames >= 8 && winRate >= 0.6) stats.rank = 'B'
     else if (totalGames >= 5 && winRate >= 0.5) stats.rank = 'C'
@@ -123,12 +168,12 @@ export default function DebriefPage() {
     history.push({
       scenarioId,
       outcome,
-      score: totalScore,
+      score: score?.total || 0,
       date: new Date().toISOString()
     })
 
     localStorage.setItem('dojo_stats', JSON.stringify(stats))
-    localStorage.setItem('dojo_history', JSON.stringify(history.slice(-50))) // Keep last 50
+    localStorage.setItem('dojo_history', JSON.stringify(history.slice(-50)))
   }
 
   const handleGoAgain = () => {
@@ -146,7 +191,10 @@ export default function DebriefPage() {
   if (loading) {
     return (
       <main className="min-h-screen bg-dojo-bg flex items-center justify-center">
-        <p className="text-gray-400">Loading debrief...</p>
+        <div className="text-center">
+          <div className="animate-spin text-4xl mb-4">🥊</div>
+          <p className="text-gray-400">Loading debrief...</p>
+        </div>
       </main>
     )
   }
@@ -165,7 +213,6 @@ export default function DebriefPage() {
     )
   }
 
-  const scenario = getScenarioById(data.scenarioId)
   const isWin = data.outcome === 'WIN'
 
   return (
@@ -193,7 +240,7 @@ export default function DebriefPage() {
             <div className="mb-6">
               <p className="text-6xl font-bold text-white">
                 {score.total}
-                <span className="text-2xl text-gray-400"> / 10</span>
+                <span className="text-2xl text-gray-400"> / 50</span>
               </p>
             </div>
           )}
@@ -205,11 +252,11 @@ export default function DebriefPage() {
             <h3 className="text-gray-400 text-sm mb-3 font-medium">SCORE BREAKDOWN</h3>
             <div className="space-y-3">
               {[
-                { label: 'First 20 seconds', value: score.first_20s },
-                { label: 'Discovery sharpness', value: score.discovery },
-                { label: 'Credibility under pressure', value: score.credibility },
-                { label: 'Handling interruptions', value: score.interruptions },
-                { label: 'Micro-commitment quality', value: score.micro_commit },
+                { label: 'Discovery quality', value: score.discovery_quality },
+                { label: 'Credibility', value: score.credibility },
+                { label: 'Call control', value: score.call_control },
+                { label: 'Objection handling', value: score.objection_handling },
+                { label: 'Next-step clarity', value: score.next_step_clarity },
               ].map((item, idx) => (
                 <div key={idx} className="flex items-center justify-between">
                   <span className="text-gray-300">{item.label}</span>
@@ -231,31 +278,31 @@ export default function DebriefPage() {
           </div>
         )}
 
-        {/* Brutal Truths */}
-        {feedback && (
+        {/* Things Done Well */}
+        {feedback && feedback.things_done_well.length > 0 && (
           <div className="bg-dojo-card rounded-xl p-4 mb-6">
-            <h3 className="text-dojo-red text-sm mb-3 font-bold flex items-center gap-2">
-              <span>💀</span> BRUTAL TRUTHS
+            <h3 className="text-dojo-green text-sm mb-3 font-bold flex items-center gap-2">
+              <span>✅</span> THINGS DONE WELL
             </h3>
             <ul className="space-y-2">
-              {feedback.brutal_truths.map((truth, idx) => (
+              {feedback.things_done_well.map((item, idx) => (
                 <li key={idx} className="flex items-start gap-2 text-gray-300">
-                  <span className="text-dojo-red">•</span>
-                  {truth}
+                  <span className="text-dojo-green">•</span>
+                  {item}
                 </li>
               ))}
             </ul>
           </div>
         )}
 
-        {/* Muscle Memory */}
-        {feedback && (
+        {/* Corrections */}
+        {feedback && feedback.corrections.length > 0 && (
           <div className="bg-dojo-card rounded-xl p-4 mb-6">
             <h3 className="text-dojo-orange text-sm mb-3 font-bold flex items-center gap-2">
-              <span>💪</span> MUSCLE MEMORY (FIX IT)
+              <span>💪</span> CORRECTIONS
             </h3>
             <div className="space-y-4">
-              {feedback.muscle_memory.map((item, idx) => (
+              {feedback.corrections.map((item, idx) => (
                 <div key={idx} className="space-y-1">
                   <p className="text-gray-500 text-sm">
                     <span className="text-gray-400">Instead of:</span> "{item.instead_of}"
@@ -269,13 +316,40 @@ export default function DebriefPage() {
           </div>
         )}
 
-        {/* Perfect Opener */}
-        {feedback && (
+        {/* Suggested Questions */}
+        {feedback && feedback.suggested_questions.length > 0 && (
+          <div className="bg-dojo-card rounded-xl p-4 mb-6">
+            <h3 className="text-blue-400 text-sm mb-3 font-bold flex items-center gap-2">
+              <span>❓</span> QUESTIONS YOU SHOULD HAVE ASKED
+            </h3>
+            <ul className="space-y-2">
+              {feedback.suggested_questions.map((question, idx) => (
+                <li key={idx} className="flex items-start gap-2 text-gray-300">
+                  <span className="text-blue-400">{idx + 1}.</span>
+                  {question}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {/* Redo Script */}
+        {feedback && feedback.redo_script && (
           <div className="bg-dojo-card rounded-xl p-4 mb-6 border border-dojo-green/30">
             <h3 className="text-dojo-green text-sm mb-3 font-bold flex items-center gap-2">
-              <span>✨</span> PERFECT FIRST 15 SECONDS
+              <span>✨</span> REDO SCRIPT (FIRST 60 SECONDS)
             </h3>
-            <p className="text-white italic">"{feedback.perfect_opener}"</p>
+            <p className="text-white italic">"{feedback.redo_script}"</p>
+          </div>
+        )}
+
+        {/* Suggested Next Step */}
+        {feedback && feedback.suggested_next_step && (
+          <div className="bg-dojo-card rounded-xl p-4 mb-6">
+            <h3 className="text-purple-400 text-sm mb-3 font-bold flex items-center gap-2">
+              <span>🎯</span> SUGGESTED NEXT STEP
+            </h3>
+            <p className="text-gray-300">{feedback.suggested_next_step}</p>
           </div>
         )}
 
@@ -289,6 +363,16 @@ export default function DebriefPage() {
                 <p className="text-white font-bold">{scenario.title}</p>
               </div>
             </div>
+          </div>
+        )}
+
+        {/* No scores message */}
+        {!score && (
+          <div className="bg-dojo-card rounded-xl p-6 mb-6 text-center">
+            <p className="text-gray-400 mb-2">No detailed scores available.</p>
+            <p className="text-sm text-gray-500">
+              Say "DEBRIEF" during your next call to get AI-generated feedback.
+            </p>
           </div>
         )}
       </div>

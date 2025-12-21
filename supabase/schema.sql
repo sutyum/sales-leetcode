@@ -1,8 +1,7 @@
 -- SalesDojo Database Schema
 -- Run this in your Supabase SQL editor
 
--- Enable UUID extension
-CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
+-- Note: Using gen_random_uuid() which is built into PostgreSQL 13+
 
 -- ============================================
 -- SCENARIOS TABLE
@@ -39,7 +38,7 @@ CREATE TABLE IF NOT EXISTS user_profiles (
 -- SESSIONS TABLE (Practice Sessions)
 -- ============================================
 CREATE TABLE IF NOT EXISTS sessions (
-  id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id UUID REFERENCES user_profiles(id) ON DELETE CASCADE,
   scenario_id TEXT REFERENCES scenarios(id) ON DELETE SET NULL,
   started_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
@@ -53,7 +52,7 @@ CREATE TABLE IF NOT EXISTS sessions (
 -- SCORES TABLE (Debrief Scores)
 -- ============================================
 CREATE TABLE IF NOT EXISTS scores (
-  id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   session_id UUID REFERENCES sessions(id) ON DELETE CASCADE,
   discovery_quality INTEGER CHECK (discovery_quality >= 0 AND discovery_quality <= 10),
   credibility INTEGER CHECK (credibility >= 0 AND credibility <= 10),
@@ -73,7 +72,7 @@ CREATE TABLE IF NOT EXISTS scores (
 -- MESSAGES TABLE (Conversation Log)
 -- ============================================
 CREATE TABLE IF NOT EXISTS messages (
-  id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   session_id UUID REFERENCES sessions(id) ON DELETE CASCADE,
   role TEXT NOT NULL CHECK (role IN ('user', 'ai', 'coach')),
   content TEXT NOT NULL,

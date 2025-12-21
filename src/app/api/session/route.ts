@@ -1,6 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { GoogleGenAI } from '@google/genai'
+import { createClient } from '@supabase/supabase-js'
 import { getScenarioById } from '@/lib/scenarios'
+
+// Create non-typed Supabase client for API routes
+const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || ''
+const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
+                        process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_DEFAULT_KEY || ''
+const supabase = supabaseUrl && supabaseAnonKey ? createClient(supabaseUrl, supabaseAnonKey) : null
 
 // Initialize Gemini client
 const getAI = () => {
@@ -13,20 +20,35 @@ const getAI = () => {
 export async function POST(request: NextRequest) {
   try {
     const body = await request.json()
-    const { scenarioId, action, messages, scenarioId: debriefScenarioId } = body
+    const { scenarioId, action, messages, scenarioId: debriefScenarioId, userId, sessionId: existingSessionId } = body
 
     if (action === 'start') {
       // Create a new session
-      const scenario = getScenarioById(scenarioId)
+      const scenario = await getScenarioById(scenarioId)
       if (!scenario) {
         return NextResponse.json({ error: 'Scenario not found' }, { status: 404 })
       }
 
-      // For now, return session config
-      // Real-time audio streaming requires WebSocket which Next.js API routes don't support
-      // In production, you'd use a separate WebSocket server or Vercel Edge Functions
+      let sessionId = `session_${Date.now()}`
+
+      // Try to create session in Supabase
+      if (supabase && userId) {
+        const { data: session, error } = await supabase
+          .from('sessions')
+          .insert({
+            user_id: userId,
+            scenario_id: scenarioId,
+          })
+          .select()
+          .single()
+
+        if (!error && session) {
+          sessionId = session.id
+        }
+      }
+
       return NextResponse.json({
-        sessionId: `session_${Date.now()}`,
+        sessionId,
         scenario: {
           id: scenario.id,
           title: scenario.title,
@@ -39,7 +61,7 @@ export async function POST(request: NextRequest) {
 
     if (action === 'debrief') {
       // Generate debrief using Gemini
-      const scenario = getScenarioById(debriefScenarioId || scenarioId)
+      const scenario = await getScenarioById(debriefScenarioId || scenarioId)
 
       const conversationText = (messages || [])
         .map((m: { role: string; content: string }) => `${m.role}: ${m.content}`)
@@ -54,59 +76,91 @@ ${conversationText}
 Please provide a debrief in this exact JSON format:
 {
   "scores": {
-    "first_20s": <0-10>,
-    "discovery": <0-10>,
+    "discovery_quality": <0-10>,
     "credibility": <0-10>,
-    "interruptions": <0-10>,
-    "micro_commit": <0-10>
+    "call_control": <0-10>,
+    "objection_handling": <0-10>,
+    "next_step_clarity": <0-10>
   },
-  "brutal_truths": ["<truth1>", "<truth2>", "<truth3>"],
-  "muscle_memory": [
+  "things_done_well": ["<item1>", "<item2>", "<item3>"],
+  "corrections": [
     {"instead_of": "<bad phrase>", "say": "<better phrase>"}
   ],
-  "perfect_opener": "<ideal 15-second opener>"
+  "suggested_questions": ["<question1>", "<question2>", "<question3>", "<question4>", "<question5>"],
+  "redo_script": "<ideal 60-second opener>",
+  "suggested_next_step": "<lowest-friction next step for this persona>"
 }
 
 Be harsh but constructive. Focus on discovery questions, avoiding pitches, and earning micro-commitments.
 `
 
-      try {
-        const ai = getAI()
-        const result = await ai.models.generateContent({
-          model: 'gemini-2.0-flash',
-          contents: debriefPrompt,
-        })
-        const responseText = result.text || ''
+      const ai = getAI()
+      const result = await ai.models.generateContent({
+        model: 'gemini-2.0-flash',
+        contents: debriefPrompt,
+      })
+      const responseText = result.text || ''
 
-        // Parse JSON from response
-        const jsonMatch = responseText.match(/\{[\s\S]*\}/)
-        if (jsonMatch) {
-          return NextResponse.json(JSON.parse(jsonMatch[0]))
-        }
-      } catch (aiError) {
-        console.error('Gemini API error:', aiError)
-        // Fall through to return simulated response
+      // Parse JSON from response
+      const jsonMatch = responseText.match(/\{[\s\S]*\}/)
+      if (!jsonMatch) {
+        return NextResponse.json({ error: 'Failed to parse debrief response' }, { status: 500 })
       }
 
-      // Return simulated debrief if API fails
-      return NextResponse.json({
-        scores: {
-          first_20s: 5,
-          discovery: 4,
-          credibility: 5,
-          interruptions: 4,
-          micro_commit: 3,
-        },
-        brutal_truths: [
-          "Configure GEMINI_API_KEY for real AI feedback",
-          "Practice mode active - scores are simulated",
-          "Add your API key to .env.local",
-        ],
-        muscle_memory: [
-          { instead_of: "Demo mode", say: "Configure API for real feedback" }
-        ],
-        perfect_opener: "Add your Gemini API key for personalized coaching feedback."
-      })
+      const debrief = JSON.parse(jsonMatch[0])
+
+      // Save to Supabase if session exists
+      if (supabase && existingSessionId) {
+        const scores = debrief.scores || {}
+        const total = (scores.discovery_quality || 0) +
+                      (scores.credibility || 0) +
+                      (scores.call_control || 0) +
+                      (scores.objection_handling || 0) +
+                      (scores.next_step_clarity || 0)
+
+        await supabase.from('scores').insert({
+          session_id: existingSessionId,
+          discovery_quality: scores.discovery_quality,
+          credibility: scores.credibility,
+          call_control: scores.call_control,
+          objection_handling: scores.objection_handling,
+          next_step_clarity: scores.next_step_clarity,
+          total,
+          things_done_well: debrief.things_done_well || [],
+          corrections: debrief.corrections || [],
+          suggested_questions: debrief.suggested_questions || [],
+          redo_script: debrief.redo_script || '',
+          suggested_next_step: debrief.suggested_next_step || '',
+        })
+      }
+
+      return NextResponse.json(debrief)
+    }
+
+    if (action === 'end') {
+      // End session and record outcome
+      const { outcome, transcript } = body
+
+      if (supabase && existingSessionId) {
+        await supabase
+          .from('sessions')
+          .update({
+            ended_at: new Date().toISOString(),
+            outcome,
+            transcript,
+          })
+          .eq('id', existingSessionId)
+
+        // Update user stats
+        if (userId) {
+          await supabase.rpc('record_outcome', {
+            p_session_id: existingSessionId,
+            p_outcome: outcome
+          })
+        }
+      }
+
+      return NextResponse.json({ success: true })
     }
 
     return NextResponse.json({ error: 'Invalid action' }, { status: 400 })
@@ -121,13 +175,14 @@ Be harsh but constructive. Focus on discovery questions, avoiding pitches, and e
 
 // For real-time audio, we'll need a WebSocket approach
 // This is a placeholder for the text-based interaction
-export async function GET(request: NextRequest) {
+export async function GET() {
   return NextResponse.json({
     message: 'SalesDojo Session API',
     endpoints: {
       'POST /api/session': {
         'action: start': 'Create new practice session',
         'action: debrief': 'Get AI-generated debrief scores',
+        'action: end': 'End session and record outcome',
       }
     }
   })
